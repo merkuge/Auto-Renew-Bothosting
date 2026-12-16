@@ -8,7 +8,10 @@ from seleniumbase import SB
 EMAIL         = os.environ.get("EMAIL") or ""           # 邮箱必填，登录和通知使用
 PASSWORD      = os.environ.get("PASSWORD") or ""        # 主用密码登录方式, 失败时才使用,必须填写
 TG_CHAT_ID    = os.environ.get("TG_CHAT_ID") or ""      # TG chat id,不填写不通知，需和bot token一起填写生效
-TG_BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or ""    # TG bot token 
+TG_BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or ""    # TG bot token
+NTFY_TOPIC    = os.environ.get("NTFY_TOPIC") or ""      # ntfy topic, 填写即启用 ntfy 推送
+NTFY_SERVER   = (os.environ.get("NTFY_SERVER") or "https://ntfy.sh").rstrip("/")  # ntfy 服务地址, 默认官方
+NTFY_TOKEN    = os.environ.get("NTFY_TOKEN") or ""      # ntfy 访问令牌(可选, 用于受保护的主题)
 
 BASE_URL = "https://bot-hosting.net"
 
@@ -27,6 +30,32 @@ def send_telegram_message(message: str):
         print("✅ Telegram 通知已发送")
     except Exception as e:
         print(f"❌ Telegram 发送失败: {e}")
+
+# 发送ntfy通知
+def send_ntfy_message(message: str):
+    if not NTFY_TOPIC:
+        print("⚠️ ntfy 未配置，跳过通知")
+        return
+    headers = {}
+    if NTFY_TOKEN:
+        headers["Authorization"] = f"Bearer {NTFY_TOKEN}"
+    payload = {
+        "topic": NTFY_TOPIC,
+        "title": "Bot-hosting 续期通知",
+        "message": message,
+        "tags": ["robot"],
+    }
+    try:
+        resp = requests.post(NTFY_SERVER, json=payload, headers=headers, timeout=10)
+        resp.raise_for_status()
+        print("✅ ntfy 通知已发送")
+    except Exception as e:
+        print(f"❌ ntfy 发送失败: {e}")
+
+# 统一发送通知(Telegram + ntfy)
+def send_notification(message: str):
+    send_telegram_message(message)
+    send_ntfy_message(message)
 
 # 通知格式
 def format_notification(status: str, extra: str = "", error: str = "", expiry_date: str = "") -> str:
@@ -416,7 +445,7 @@ def main():
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
 
         if not login_ok:
-            send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
+            send_notification(format_notification("❌ 登录失败", error="Password 登录失败"))
             return
 
         # 提取当前到期日期
@@ -466,7 +495,7 @@ def main():
                 sb.sleep(15)  # 等待模态框加载，可能因网络因素加载慢
             except Exception as e:
                 print(f"❌ 点击外部按钮失败: {e}")
-                send_telegram_message(format_notification("❌ 续期失败", error="点击外部续期按钮出错"))
+                send_notification(format_notification("❌ 续期失败", error="点击外部续期按钮出错"))
                 return
 
             # 处理弹窗中的 Turnstile
@@ -487,7 +516,7 @@ def main():
 
             if not turnstile_passed:
                 print("❌ Turnstile 验证最终未通过，脚本退出")
-                send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
+                send_notification(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
                 return
 
             # 点击续期按钮
@@ -521,7 +550,7 @@ def main():
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
                 if new_expiry:
                     print(f"📅 新的到期日期: {new_expiry}")
-                send_telegram_message(
+                send_notification(
                     format_notification(
                         "✅ 续期成功",
                         extra=f"⏱️ 可续期时间: {format_countdown(new_countdown)}后",
@@ -531,7 +560,7 @@ def main():
             else:
                 if new_expiry and new_expiry != current_expiry:
                     print(f"✅ 续期成功，到期日期已更新为: {new_expiry}")
-                    send_telegram_message(
+                    send_notification(
                         format_notification(
                             "✅ 续期成功",
                             extra="到期日期已更新",
@@ -540,7 +569,7 @@ def main():
                     )
                 else:
                     print("⚠️ 续期结果未知，到期日期未变化，请手动检查")
-                    send_telegram_message(
+                    send_notification(
                         format_notification(
                             "⚠️ 续期可能未成功",
                             extra="请登录后台检查",
@@ -552,7 +581,7 @@ def main():
             if countdown_text:
                 friendly = format_countdown(countdown_text)
                 print(f"⏳ 未到续期时间，倒计时: {countdown_text} ({friendly})")
-                send_telegram_message(
+                send_notification(
                     format_notification(
                         "⏳ 未到续期时间",
                         extra=f"⏱️ 可续期时间: {friendly}后",
@@ -561,7 +590,7 @@ def main():
                 )
             else:
                 print("ℹ️ 未找到续期按钮或倒计时，状态未知")
-                send_telegram_message(
+                send_notification(
                     format_notification(
                         "ℹ️ 无需续期",
                         extra="当前状态未知，请手动检查",

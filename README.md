@@ -19,6 +19,9 @@
 | NODE_LINK          | ❌ 可选  | 代理链接（如 vless:// vmess:// trojan:// hysteria2:// tuic:// anytls:// socks5:// )|
 | TG_BOT_TOKEN       | ❌ 可选  | Telegram Bot Token（用于发送通知）                      |
 | TG_CHAT_ID         | ❌ 可选  | Telegram Chat ID（接收通知的用户或群组 ID）              |
+| NTFY_TOPIC         | ❌ 可选  | ntfy 主题名称（填写即启用 ntfy 推送，如 `my-bot-renew-xxxx`） |
+| NTFY_SERVER        | ❌ 可选  | ntfy 服务地址，默认 `https://ntfy.sh`，自建服务可修改        |
+| NTFY_TOKEN         | ❌ 可选  | ntfy 访问令牌（受保护主题需要，`tk_xxx` 格式）               |
 
 ━━━━━━━━━━━━━━━━━━━━━━
 
