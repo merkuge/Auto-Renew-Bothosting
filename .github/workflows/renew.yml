@@ -2,179 +2,127 @@ name: Auto Renew Bot-hosting
 
 on:
   schedule:
-    - cron: '0 */6 * * *' # 每 6 小时检查一次是否已满 48 小时
-  workflow_dispatch:
-    inputs:
-      force:
-        description: '强制执行续期（忽略 48 小时限制）'
-        required: false
-        type: boolean
-        default: false
+  - cron: '23 */6 * * *'  # 每 6 小时检查一次 (UTC 00:23、06:23、12:23、18:23)，满 48 小时才续期
+  workflow_dispatch: # 允许手动触发（忽略 48 小时限制）
 
-# 保证同一时间只有一个运行，避免并发读写状态 Artifact
 concurrency:
   group: auto-renew-bothosting
   cancel-in-progress: false
 
-env:
-  RENEW_INTERVAL: '172800' # 48 小时（秒）
-  STATE_ARTIFACT: renew-state
-
 jobs:
-  gate:
+  Renew-bot:
     runs-on: ubuntu-24.04
     permissions:
-      actions: read
-      contents: read
-    outputs:
-      should_run: ${{ steps.decide.outputs.should_run }}
-      last_run: ${{ steps.decide.outputs.last_run }}
-
-    steps:
-      - name: 🔎 检查是否到达 48 小时续期时间
-        id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          FORCE: ${{ inputs.force || 'false' }}
-        run: |
-          set -euo pipefail
-          now=$(date -u +%s)
-          last=""
-
-          # 查找最新一个未过期的状态 Artifact（排除当前运行）
-          artifact_id=$(gh api "repos/$REPO/actions/artifacts?name=$STATE_ARTIFACT&per_page=100" \
-            | jq -r --argjson run "$RUN_ID" \
-              '[.artifacts[] | select(.expired == false and .workflow_run.id != $run)] | sort_by(.id) | last | .id // empty')
-
-          if [ -n "$artifact_id" ]; then
-            tmp=$(mktemp -d)
-            gh api "repos/$REPO/actions/artifacts/$artifact_id/zip" > "$tmp/state.zip"
-            unzip -q "$tmp/state.zip" -d "$tmp/state"
-            state_file="$tmp/state/$STATE_ARTIFACT.txt"
-            last=$(grep -E '^last_run=' "$state_file" | cut -d= -f2 || true)
-            rm -rf "$tmp"
-            if ! [[ "$last" =~ ^[0-9]+$ ]]; then
-              echo "状态文件内容无效: '$last'，按无状态处理"
-              last=""
-            fi
-          fi
-
-          echo "当前时间: $(date -u -d "@$now" '+%F %T UTC') ($now)"
-          if [ -z "$last" ]; then
-            should_run=true
-            echo "未找到历史状态（首次运行），立即执行续期并建立时间基准"
-          else
-            echo "上次续期: $(date -u -d "@$last" '+%F %T UTC') ($last)"
-            elapsed=$((now - last))
-            echo "已间隔: ${elapsed}s / 需要: ${RENEW_INTERVAL}s"
-            if [ "$FORCE" = "true" ]; then
-              should_run=true
-              echo "force=true，强制执行续期"
-            elif [ "$elapsed" -ge "$RENEW_INTERVAL" ]; then
-              should_run=true
-              echo "已满 48 小时，执行续期"
-            else
-              should_run=false
-              next=$((last + RENEW_INTERVAL))
-              echo "未满 48 小时，跳过续期，最早下次执行: $(date -u -d "@$next" '+%F %T UTC')"
-            fi
-          fi
-
-          {
-            echo "should_run=$should_run"
-            echo "last_run=$last"
-          } >> "$GITHUB_OUTPUT"
-
-  renew:
-    needs: gate
-    runs-on: ubuntu-24.04
-    permissions:
+      contents: write
       actions: write
-      contents: read
 
     steps:
-      - uses: actions/checkout@v6
-        if: needs.gate.outputs.should_run == 'true'
+    - uses: actions/checkout@v6
 
-      - name: ⚙ 设置 Python
-        if: needs.gate.outputs.should_run == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
+    - name: 🕒 检查续期间隔
+      id: interval
+      run: |
+        python3 - <<'PY' >> "$GITHUB_OUTPUT"
+        from datetime import datetime, timedelta
+        from pathlib import Path
+        from zoneinfo import ZoneInfo
+        import sys
 
-      - name: 🛠️ 安装系统依赖和 Python 依赖
-        if: needs.gate.outputs.should_run == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk jq wget
-          pip install seleniumbase requests
-          seleniumbase install chromedriver
+        INTERVAL = timedelta(hours=48)
+        tz = ZoneInfo("Asia/Shanghai")
+        last_file = Path("time.txt")
 
-      - name: ⚙ 设置代理 (sing-box)
-        if: needs.gate.outputs.should_run == 'true'
-        continue-on-error: true
-        env:
-          NODE_LINK: ${{ secrets.NODE_LINK }}
-        run: |
-          bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
+        if not last_file.exists() or not last_file.read_text().strip():
+            print("run=true")
+            print("首次运行，没有历史记录", file=sys.stderr)
+        else:
+            last_time = datetime.strptime(
+                last_file.read_text().strip(),
+                "%Y-%m-%d %H:%M:%S"
+            ).replace(tzinfo=tz)
 
-      - name: 💾 保存续期状态
-        env:
-          SHOULD_RUN: ${{ needs.gate.outputs.should_run }}
-          LAST_RUN: ${{ needs.gate.outputs.last_run }}
-        run: |
-          set -euo pipefail
-          if [ "$SHOULD_RUN" = "true" ]; then
-            ts=$(date -u +%s)
-            echo "更新续期时间基准: $(date -u -d "@$ts" '+%F %T UTC') ($ts)"
-          else
-            ts="$LAST_RUN"
-            echo "本次跳过续期，沿用时间基准: $(date -u -d "@$ts" '+%F %T UTC') ($ts)"
+            now = datetime.now(tz)
+            elapsed = now - last_time
+            remaining = INTERVAL - elapsed
+
+            if elapsed >= INTERVAL:
+                print("run=true")
+                print(f"已过去 {elapsed}，达到续期条件", file=sys.stderr)
+            else:
+                print("run=false")
+                print(f"距离下次续期还需要 {remaining}", file=sys.stderr)
+        PY
+
+    - name: ⚙ 设置 Python
+      if: steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装系统依赖和 Python 依赖
+      if: steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk jq wget
+        pip install seleniumbase requests
+        seleniumbase install chromedriver
+
+    - name: ⚙ 设置代理 (sing-box)
+      if: steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
+      continue-on-error: true
+      env:
+        NODE_LINK: ${{ secrets.NODE_LINK }}
+      run: |
+        bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
+
+    - name: 🚀 运行续期脚本
+      if: steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
+      env:
+        EMAIL: ${{ secrets.EMAIL }}
+        PASSWORD: ${{ secrets.PASSWORD }}
+        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+        NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+      run: |
+        xvfb-run --auto-servernum python3 app.py
+
+    # 仅在续期脚本成功后更新时间到 time.txt，避免 90 天未更新导致工作流暂停
+    - name: 🕒 更新运行时间
+      if: steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch'
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        echo "$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')" > time.txt
+        git add time.txt
+        if git diff --cached --quiet; then
+          echo "No need to commit"
+        else
+          git commit -m "⏱️ Auto Update by Github Actions $(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')"
+          git push origin main
+        fi
+
+    - name: 🧽 清理进程和临时文件
+      if: always() && (steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch')
+      run: |
+        pkill -f sing-box || true
+        pkill -f chromedriver || true
+        pkill -f chrome || true
+        pkill -f Xvfb || true
+        rm -f sing-box sing-box-config.json sing-box.log
+
+    - name: 🧹 清理旧的工作流运行记录
+      if: always() && (steps.interval.outputs.run == 'true' || github.event_name == 'workflow_dispatch')
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        runs=$(gh run list --workflow="${{ github.workflow }}" --limit=100 --json databaseId --jq '.[].databaseId')
+        count=0
+        for run_id in $runs; do
+          count=$((count + 1))
+          if [ $count -gt 1 ]; then
+            echo "删除运行记录: $run_id"
+            gh run delete $run_id || true
           fi
-          mkdir -p state
-          printf 'last_run=%s\n' "$ts" > "state/$STATE_ARTIFACT.txt"
-
-      - name: 📤 上传续期状态 Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: renew-state
-          path: state/renew-state.txt
-          retention-days: 90
-          if-no-files-found: error
-
-      - name: 🚀 运行续期脚本
-        if: needs.gate.outputs.should_run == 'true'
-        env:
-          EMAIL: ${{ secrets.EMAIL }}
-          PASSWORD: ${{ secrets.PASSWORD }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
-          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
-        run: |
-          xvfb-run --auto-servernum python3 app.py
-
-      - name: 🧽 清理进程和临时文件
-        if: always()
-        run: |
-          pkill -f sing-box || true
-          pkill -f chromedriver || true
-          pkill -f chrome || true
-          pkill -f Xvfb || true
-          rm -f sing-box sing-box-config.json sing-box.log
-
-      - name: 🧹 清理旧的工作流运行记录
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          runs=$(gh run list --workflow="${{ github.workflow }}" --status completed --limit=100 --json databaseId --jq '.[].databaseId')
-          for run_id in $runs; do
-            if [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
-              echo "删除运行记录: $run_id"
-              gh run delete "$run_id" || true
-            fi
-          done
+        done
