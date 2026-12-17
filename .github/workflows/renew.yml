@@ -2,7 +2,7 @@ name: Auto Renew Bot-hosting
 
 on:
   schedule:
-    - cron: '0 */6 * * *' # 每 6 小时检查一次是否已满 48 小时
+    - cron: '17 */6 * * *' # 每 6 小时检查一次是否已满 48 小时
   workflow_dispatch:
     inputs:
       force:
